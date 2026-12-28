@@ -181,6 +181,7 @@ public static class HeadChopTests
         for (int i = 0; i < 3; i++)
         {
             skin.sharedMaterial = null;
+            skin.updateWhenOffscreen = i != 0;
             using (var view = new HeadView(animator, host.transform))
             {
                 view.Collect(avatar.transform);
@@ -193,10 +194,25 @@ public static class HeadChopTests
                 skin.SetPropertyBlock(block);
                 block.SetFloat("_Test", 20 + i);
                 skin.SetPropertyBlock(block, 0);
+                if (i == 1) skin.updateWhenOffscreen = false;
                 skin.localBounds = new Bounds(Vector3.zero, Vector3.one * (3 + i));
                 view.Capture();
                 view.Apply(true);
-                Check(proxy.sharedMaterial == material && proxy.localBounds == skin.localBounds, "Appearance stale");
+                Check(proxy.sharedMaterial == material, "Appearance stale");
+                if (i == 2)
+                {
+                    Check(proxy.bounds == skin.bounds, "Automatic bounds stale");
+                    view.Apply(false);
+                    skin.bounds = new Bounds(Vector3.right * 12, Vector3.one * 3);
+                    view.Apply(true);
+                    Check(proxy.bounds == skin.bounds, "Second camera inherited stale bounds");
+                    skin.ResetBounds();
+                }
+                else
+                {
+                    Check(proxy.localBounds == skin.localBounds, "Local bounds stale");
+                    Check(proxy.bounds == skin.bounds, "World override survived switch to local bounds");
+                }
                 Check(proxy.GetBlendShapeWeight(0) == 25 + i, "Blendshape stale");
                 proxy.GetPropertyBlock(block);
                 Check(block.GetFloat("_Test") == 10 + i, "Global property block stale");

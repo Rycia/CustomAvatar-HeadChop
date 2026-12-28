@@ -37,6 +37,10 @@ To uninstall, close the game and remove `Plugins/CustomAvatarHeadChop.dll`. Your
 
 HeadChop respects the first-person visibility toggle. It does not force an avatar into a view that has disabled avatar rendering.
 
+## Changes in 2026.12.28.3
+
+HeadChop now reuses Unity’s world-space bounds for skins with Update When Offscreen enabled. The first-person renderer refreshes those bounds before each first-person camera. Skins with manual bounds keep their local bounds, including when switching modes at runtime. No settings or avatar changes are required.
+
 ## Changes in 2026.12.28.2
 
 - Avatar changes are picked up before the next normal camera pass. A periodic check remains for manager and camera discovery. Replacing a skinned mesh also triggers a rebuild.
@@ -55,7 +59,7 @@ A valid Unity Humanoid mapping is required. Hair controlled entirely by unrelate
 
 ## Compatibility and troubleshooting
 
-This release targets PC Beat Saber 1.43.0 with Custom Avatars 5.4.13. BSIPA loaded the mod in-game. Camera2 0.6.119 logged first-person hiding on its FirstPerson camera and normal rendering on its Positionable camera. Seven Unity prefab and bundle tests passed. An offscreen render also confirmed that the full silhouette returned after the first-person pass. Live headset and mirror appearance still need visual confirmation.
+This release targets PC Beat Saber 1.43.0 with Custom Avatars 5.4.13. In desktop tests of 2026.12.28.2, BSIPA loaded the mod in-game. Camera2 0.6.119 logged first-person hiding on its FirstPerson camera and normal rendering on its Positionable camera. Seven Unity prefab and bundle tests passed. For 2026.12.28.3, silhouette pixel counts matched the previous release across 18 moving and rotated views. Live headset and mirror appearance still need visual confirmation.
 
 Search the instanceâ€™s `Logs/_latest.log` for `[HeadChop]`. A **Humanoid root** line confirms the detected bone. Camera entries report `first=True` when hiding is active and `first=False` when the normal avatar is used.
 
@@ -77,7 +81,7 @@ GitHub tags and ZIP filenames use `YYYY.MM.DD.build`. The BSIPA manifest combine
 
 The Unity checks exercise head-only and mixed skins, a weighted neck seam, unchanged body vertices on readable meshes, missing-neck fallback, constraint targets, appearance changes, mesh replacement, repeated disposal, nested cameras, interrupted renders and visibility masks.
 
-In an isolated Unity 2021.3.16f1 editor run, the Sombre bundle took about 59 microseconds per simulated first-person pass versus 55 previously. A 15-skin avatar took 47 versus 54. The warmed-up capture, sync and restore loop allocated zero managed bytes in both builds over 1,000 iterations per avatar. These measurements exclude camera discovery, the game, avatar loading and GPU work. Actual frame cost depends on the rig, shaders and camera setup.
+In a Unity 2021.3.16f1 editor benchmark, Sombre’s median CPU time per simulated first-person pass fell from 63.4 to 16.3 microseconds compared with 2026.12.28.2. The other two bundles measured 7.5 versus 7.1 and 51.6 versus 49.2 microseconds. Each median covers 12 batches of 300 passes. These measurements exclude camera discovery, the game, avatar loading and GPU work. Actual frame cost depends on the rig, shaders and camera setup.
 
 ## Credits
 

@@ -31,6 +31,7 @@ namespace Rycia.HeadChop
             internal readonly float[] Weights;
             internal bool HadBlock;
             internal bool Applied;
+            internal bool WorldBounds;
 
             public Part(Renderer source, SkinnedMeshRenderer proxy)
             {
@@ -203,7 +204,7 @@ namespace Rycia.HeadChop
             part.HadBlock = hasBlock;
 
             if (proxy.rootBone != skin.rootBone) proxy.rootBone = skin.rootBone;
-            if (proxy.localBounds != skin.localBounds) proxy.localBounds = skin.localBounds;
+            SyncBounds(part, skin);
             if (proxy.quality != skin.quality) proxy.quality = skin.quality;
             if (proxy.receiveShadows != skin.receiveShadows) proxy.receiveShadows = skin.receiveShadows;
             if (proxy.lightProbeUsage != skin.lightProbeUsage) proxy.lightProbeUsage = skin.lightProbeUsage;
@@ -214,6 +215,30 @@ namespace Rycia.HeadChop
             if (proxy.sortingOrder != skin.sortingOrder) proxy.sortingOrder = skin.sortingOrder;
             if (proxy.allowOcclusionWhenDynamic != skin.allowOcclusionWhenDynamic)
                 proxy.allowOcclusionWhenDynamic = skin.allowOcclusionWhenDynamic;
+        }
+
+        static void SyncBounds(Part part, SkinnedMeshRenderer skin)
+        {
+            var proxy = part.Proxy;
+            // Reading localBounds can force expensive recomputation on every
+            // access for updateWhenOffscreen meshes. Reuse Unity's world culling
+            // box for these skins and refresh it before each first-person camera.
+            var world = skin.updateWhenOffscreen ? skin.bounds : default;
+            if (world.size.sqrMagnitude > 0)
+            {
+                proxy.bounds = world;
+                part.WorldBounds = true;
+            }
+            else
+            {
+                if (part.WorldBounds)
+                {
+                    proxy.ResetBounds();
+                    part.WorldBounds = false;
+                }
+                var local = skin.localBounds;
+                if (proxy.localBounds != local) proxy.localBounds = local;
+            }
         }
 
         public void Capture()
@@ -253,6 +278,8 @@ namespace Rycia.HeadChop
                             part.Weights[j] = w;
                         }
                     }
+                    // World bounds overrides do not follow transform changes between cameras.
+                    else if (use && part.WorldBounds) SyncBounds(part, skin);
                     if (proxy && use && proxy.gameObject.layer != Visible) proxy.gameObject.layer = Visible;
                 }
                 if (use == part.Applied) continue;
