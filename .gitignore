@@ -1,0 +1,9 @@
+dist/
+bin/
+obj/
+.vs/
+*.dll
+*.pdb
+*.zip
+*.avatar
+*.user
