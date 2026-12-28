@@ -28,16 +28,18 @@ namespace Rycia.HeadChop
         PlayerAvatarManager manager;
         Transform avatar;
         HeadView view;
-        object settings, activeManager;
+        Func<object> readMain;
+        Func<bool> readVisible;
+        bool dirty;
         Component main;
-        PropertyInfo current, visibility, value;
         bool visible;
         float next;
-        readonly HashSet<string> seen = new HashSet<string>();
-        readonly Stack<(Camera camera, bool first)> stack = new Stack<(Camera, bool)>();
+        readonly HashSet<(int id, object mode, bool first)> seen = new HashSet<(int, object, bool)>();
+        readonly CameraPasses passes = new CameraPasses();
         // Optional Camera2 integration. Only the registered output camera qualifies.
         Type camType;
         PropertyInfo output, config, mode;
+        object firstPerson;
         readonly Dictionary<Camera, Component> cameras = new Dictionary<Camera, Component>();
 
         void Start()
@@ -49,82 +51,121 @@ namespace Rycia.HeadChop
                 output = camType?.GetProperty("UCamera", Flags);
                 config = camType?.GetProperty("settings", Flags);
                 mode = config?.PropertyType.GetProperty("type", Flags);
+                if (mode != null && mode.PropertyType.IsEnum && Enum.IsDefined(mode.PropertyType, "FirstPerson"))
+                    firstPerson = Enum.Parse(mode.PropertyType, "FirstPerson");
             }
             Camera.onPreCull += Before;
             Camera.onPostRender += After;
         }
+
+        static Func<T> Getter<T>(object target, string name)
+        {
+            var method = target?.GetType().GetProperty(name, Flags)?.GetGetMethod(true);
+            return method == null ? null : Delegate.CreateDelegate(typeof(Func<T>), target, method, false) as Func<T>;
+        }
+
+        void Changed(CustomAvatar.Avatar.SpawnedAvatar _) => dirty = true;
 
         void Refresh()
         {
             if (!manager)
             {
                 manager = FindFirstObjectByType<PlayerAvatarManager>();
-                if (!manager) return;
+                if (!manager) { ResetView(); return; }
+                manager.avatarChanged += Changed;
                 var t = typeof(PlayerAvatarManager);
-                activeManager = t.GetField("_activeCameraManager", Flags)?.GetValue(manager);
-                current = activeManager?.GetType().GetProperty("current", Flags);
-                settings = t.GetField("_settings", Flags)?.GetValue(manager);
-                visibility = settings?.GetType().GetProperty("isAvatarVisibleInFirstPerson", Flags);
-                value = visibility?.PropertyType.GetProperty("value", Flags)
-                     ?? visibility?.PropertyType.GetProperty("Value", Flags);
-            }
-            var spawned = manager.currentlySpawnedAvatar;
-            Transform root = spawned ? spawned.transform : null;
-            if (avatar != root || (!avatar && view != null))
-            {
-                view?.Dispose();
-                view = null;
-                avatar = root;
-                seen.Clear();
-                if (avatar)
-                {
-                    foreach (var animator in avatar.GetComponentsInChildren<Animator>(true))
-                    {
-                        if (!animator.avatar || !animator.avatar.isValid || !animator.isHuman) continue;
-                        var candidate = new HeadView(animator, transform);
-                        if (!candidate.Root) continue;
-                        view = candidate;
-                        view.Collect(avatar);
-                        Debug.Log(Tag + "Humanoid root=" + view.Root.name + " renderers=" + view.Parts.Count);
-                        break;
-                    }
-                    if (view == null) Debug.Log(Tag + "No Humanoid head, leaving avatar unchanged.");
-                }
+                var active = t.GetField("_activeCameraManager", Flags)?.GetValue(manager);
+                readMain = Getter<object>(active, "current");
+                var settings = t.GetField("_settings", Flags)?.GetValue(manager);
+                const string optionName = "isAvatarVisibleInFirstPerson";
+                var option = settings?.GetType().GetProperty(optionName, Flags)?.GetValue(settings);
+                readVisible = option is bool ? Getter<bool>(settings, optionName)
+                    : Getter<bool>(option, "value") ?? Getter<bool>(option, "Value");
+                if (readVisible == null || readMain == null)
+                    Debug.LogWarning(Tag + "Cannot resolve first-person settings or main camera on this version.");
+                dirty = true;
             }
             cameras.Clear();
-            if (camType != null && output != null && config != null && mode != null)
+            if (firstPerson != null && output != null)
                 foreach (var obj in FindObjectsByType(camType, FindObjectsSortMode.None))
                     if (output.GetValue(obj) is Camera cam && cam) cameras[cam] = (Component)obj;
+        }
+
+        void ResetView()
+        {
+            passes.Reset(view);
+            view?.Dispose();
+            view = null;
+            avatar = null;
+            seen.Clear();
+        }
+
+        void CheckAvatar()
+        {
+            if (!manager) return;
+            var spawned = manager.currentlySpawnedAvatar;
+            Transform root = spawned ? spawned.transform : null;
+            if (!dirty && avatar == root && (view == null || (avatar && !view.NeedsRebuild()))) return;
+            dirty = false;
+            ResetView();
+            avatar = root;
+            if (!avatar) return;
+            foreach (var animator in avatar.GetComponentsInChildren<Animator>(true))
+            {
+                if (!animator.avatar || !animator.avatar.isValid || !animator.isHuman) continue;
+                var candidate = new HeadView(animator, transform);
+                if (!candidate.Root) continue;
+                view = candidate;
+                view.Collect(avatar);
+                Debug.Log(Tag + "Humanoid root=" + view.Root.name + " renderers=" + view.Parts.Count);
+                return;
+            }
+            Debug.Log(Tag + "No Humanoid head, leaving avatar unchanged.");
         }
 
         void LateUpdate()
         {
             try
             {
-                if (stack.Count > 0) { stack.Clear(); view?.Apply(false); }
+                passes.Reset(view);
                 if (Time.unscaledTime >= next) { next = Time.unscaledTime + .5f; Refresh(); }
-                main = current?.GetValue(activeManager) as Component;
-                var option = visibility?.GetValue(settings);
-                visible = option is bool b ? b : option != null && value?.GetValue(option) is bool show && show;
+                if (!manager) { if (view != null) ResetView(); return; }
+                CheckAvatar();
+                main = readMain?.Invoke() as Component;
+                visible = readVisible?.Invoke() == true;
             }
             catch (Exception e) { Fail(e); }
         }
 
+        Component CameraOwner(Camera cam)
+        {
+            if (firstPerson == null || output == null) return null;
+            if (!cameras.TryGetValue(cam, out var controller))
+            {
+                // New Camera2 cameras are children of Cam2. Validate the exact output
+                // so a nested mirror never inherits its parent's mode.
+                controller = cam.GetComponentInParent(camType);
+                cameras[cam] = controller;
+            }
+            return controller && output.GetValue(controller) as Camera == cam ? controller : null;
+        }
+
         void Before(Camera cam)
         {
-            if (view == null || !avatar || !cam) return;
             try
             {
+                if (dirty && passes.Empty) CheckAvatar();
+                if (view == null || !avatar || !cam) return;
                 bool first = false;
-                string kind = "external";
+                object kind = "external";
                 if (cam.cameraType == CameraType.Game && !cam.orthographic)
                 {
-                    if (cameras.TryGetValue(cam, out var controller) && controller)
+                    var controller = CameraOwner(cam);
+                    if (controller)
                     {
                         var data = config.GetValue(controller);
-                        var type = data == null ? null : mode.GetValue(data)?.ToString();
-                        first = type == "FirstPerson";
-                        kind = "Camera2." + type;
+                        kind = data == null ? null : mode.GetValue(data);
+                        first = firstPerson.Equals(kind);
                     }
                     else if (main && main.gameObject == cam.gameObject &&
                         main.GetType().FullName == "CustomAvatar.Rendering.Cameras.MainCameraTracker" &&
@@ -134,22 +175,19 @@ namespace Rycia.HeadChop
                         kind = "HMD";
                     }
                 }
-                first &= visible && (cam.cullingMask & (1 << HeadView.Visible)) != 0;
-                if (stack.Count == 0) view.Capture();
-                stack.Push((cam, first));
-                view.Apply(first);
-                if (seen.Add(kind + first + cam.GetInstanceID()))
-                    Debug.Log(Tag + kind + " camera=" + cam.name + " first=" + first +
-                        " visible=" + visible + " stereo=" + cam.stereoEnabled + " layerMask=" + cam.cullingMask);
+                first = passes.Begin(view, cam, first, visible);
+                if (seen.Add((cam.GetInstanceID(), kind, first)))
+                    Debug.Log(Tag + (kind is string ? kind : "Camera2." + kind) + " camera=" + cam.name +
+                        " first=" + first + " visible=" + visible + " stereo=" + cam.stereoEnabled +
+                        " layerMask=" + cam.cullingMask);
             }
             catch (Exception e) { Fail(e); }
         }
 
         void After(Camera cam)
         {
-            if (stack.Count == 0 || stack.Peek().camera != cam) return;
-            stack.Pop();
-            view?.Apply(stack.Count > 0 && stack.Peek().first);
+            try { passes.End(view, cam); }
+            catch (Exception e) { Fail(e); }
         }
 
         void Fail(Exception e) { Debug.LogException(e); enabled = false; }
@@ -157,8 +195,8 @@ namespace Rycia.HeadChop
         {
             Camera.onPreCull -= Before;
             Camera.onPostRender -= After;
-            view?.Dispose();
-            view = null;
+            if (manager) manager.avatarChanged -= Changed;
+            ResetView();
         }
     }
 }

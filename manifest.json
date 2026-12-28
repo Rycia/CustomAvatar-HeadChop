@@ -1,7 +1,7 @@
 {
   "id": "CustomAvatarHeadChop",
   "name": "CustomAvatar HeadChop",
-  "version": "2026.1228.1",
+  "version": "2026.1228.2",
   "gameVersion": "1.43.0",
   "author": "Rycia",
   "description": "Automatically hide Humanoid heads and necks in first person while keeping the complete avatar in mirrors and external cameras.",

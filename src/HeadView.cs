@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.Rendering;
+using UnityEngine.Animations;
 using Object = UnityEngine.Object;
 
 namespace Rycia.HeadChop
@@ -14,8 +15,11 @@ namespace Rycia.HeadChop
         public readonly Transform Root;
         public readonly List<Part> Parts = new List<Part>();
         readonly Transform owner;
+        readonly Animator animator;
         readonly List<Transform> hidden = new List<Transform>();
         readonly MaterialPropertyBlock block = new MaterialPropertyBlock();
+        readonly List<Material> materials = new List<Material>();
+        readonly List<(SkinnedMeshRenderer skin, Mesh mesh)> watched = new List<(SkinnedMeshRenderer, Mesh)>();
         int synced = -1;
 
         public sealed class Part
@@ -23,10 +27,16 @@ namespace Rycia.HeadChop
             public readonly Renderer Source;
             public readonly SkinnedMeshRenderer Proxy;
             public bool OriginalOff;
+            internal readonly List<Material> Materials = new List<Material>();
+            internal readonly float[] Weights;
+            internal bool HadBlock;
+            internal bool Applied;
+
             public Part(Renderer source, SkinnedMeshRenderer proxy)
             {
                 Source = source;
                 Proxy = proxy;
+                if (proxy) Weights = new float[((SkinnedMeshRenderer)source).sharedMesh.blendShapeCount];
                 OriginalOff = source.forceRenderingOff;
             }
         }
@@ -34,21 +44,23 @@ namespace Rycia.HeadChop
         public HeadView(Animator animator, Transform owner)
         {
             this.owner = owner;
+            this.animator = animator;
             var head = animator.GetBoneTransform(HumanBodyBones.Head);
             var neck = animator.GetBoneTransform(HumanBodyBones.Neck);
             if (!head) return;
-            Root = neck && head.IsChildOf(neck) ? neck : head;
+            Root = SelectRoot(head, neck, animator.GetBoneTransform(HumanBodyBones.LeftUpperArm),
+                animator.GetBoneTransform(HumanBodyBones.RightUpperArm));
             hidden.Add(Root);
             AddFaceBone(animator, HumanBodyBones.LeftEye);
             AddFaceBone(animator, HumanBodyBones.RightEye);
             AddFaceBone(animator, HumanBodyBones.Jaw);
-            // Prefer Head alone on unusual skeletons where the neck also parents arms.
-            if (UnderRoot(animator.GetBoneTransform(HumanBodyBones.LeftUpperArm)) ||
-                UnderRoot(animator.GetBoneTransform(HumanBodyBones.RightUpperArm)))
-            {
-                Root = head;
-                hidden[0] = head;
-            }
+        }
+
+        public static Transform SelectRoot(Transform head, Transform neck, Transform leftArm, Transform rightArm)
+        {
+            if (!neck || !head.IsChildOf(neck) || (leftArm && leftArm.IsChildOf(neck)) ||
+                (rightArm && rightArm.IsChildOf(neck))) return head;
+            return neck;
         }
 
         void AddFaceBone(Animator animator, HumanBodyBones slot)
@@ -65,10 +77,60 @@ namespace Rycia.HeadChop
             return false;
         }
 
+        // A rotation or aim constraint alone does not make an object a head accessory.
+        // Never infer a cut through a mapped body bone, even on a custom rig.
+        void CollectAttachments(Transform avatar)
+        {
+            var body = new HashSet<Transform>();
+            for (int i = 0; i < (int)HumanBodyBones.LastBone; i++)
+            {
+                var t = animator.GetBoneTransform((HumanBodyBones)i);
+                if (!t || UnderRoot(t)) continue;
+                for (; t && t != avatar.parent; t = t.parent) body.Add(t);
+            }
+            var constraints = avatar.GetComponentsInChildren<Behaviour>(true);
+            bool added;
+            do
+            {
+                added = false;
+                foreach (var b in constraints)
+                {
+                    if (!(b is ParentConstraint || b is PositionConstraint) || !b.enabled ||
+                        body.Contains(b.transform) || UnderRoot(b.transform)) continue;
+                    var c = (IConstraint)b;
+                    if (!c.constraintActive || c.weight < .999f) continue;
+                    var axes = b is ParentConstraint pc ? pc.translationAxis : ((PositionConstraint)b).translationAxis;
+                    if (axes != (Axis.X | Axis.Y | Axis.Z)) continue;
+                    float sum = 0;
+                    for (int i = 0; i < c.sourceCount; i++)
+                    {
+                        var source = c.GetSource(i);
+                        if (source.weight == 0) continue;
+                        if (!UnderRoot(source.sourceTransform)) { sum = 0; break; }
+                        sum += source.weight;
+                    }
+                    if (sum < .999f) continue;
+                    hidden.Add(b.transform);
+                    added = true;
+                }
+            } while (added);
+        }
+
+        public bool NeedsRebuild()
+        {
+            if (!Root) return true;
+            foreach (var entry in watched)
+                if (!entry.skin || entry.skin.sharedMesh != entry.mesh) return true;
+            foreach (var part in Parts)
+                if (!part.Source || (part.Weights != null && !part.Proxy)) return true;
+            return false;
+        }
+
         Transform collapsed;
         public void Collect(Transform avatar)
         {
             if (!Root) return;
+            CollectAttachments(avatar);
             collapsed = new GameObject("HeadChop palette").transform;
             collapsed.SetParent(owner, false);
             collapsed.localScale = Vector3.zero;
@@ -76,6 +138,7 @@ namespace Rycia.HeadChop
             foreach (var renderer in avatar.GetComponentsInChildren<Renderer>(true))
             {
                 var source = renderer as SkinnedMeshRenderer;
+                if (source) watched.Add((source, source.sharedMesh));
                 if (source && source.sharedMesh)
                 {
                     var bones = source.bones;
@@ -98,16 +161,8 @@ namespace Rycia.HeadChop
                         proxy.sharedMesh = source.sharedMesh;
                         proxy.rootBone = source.rootBone;
                         proxy.bones = bones;
-                        proxy.quality = source.quality;
-                        proxy.localBounds = source.localBounds;
-                        proxy.sharedMaterials = source.sharedMaterials;
                         proxy.shadowCastingMode = ShadowCastingMode.Off;
-                        proxy.receiveShadows = source.receiveShadows;
-                        proxy.lightProbeUsage = source.lightProbeUsage;
-                        proxy.probeAnchor = source.probeAnchor;
-                        proxy.renderingLayerMask = source.renderingLayerMask;
-                        proxy.sortingLayerID = source.sortingLayerID;
-                        proxy.sortingOrder = source.sortingOrder;
+                        SyncAppearance(Parts[Parts.Count - 1], source);
                         continue;
                     }
                     if (cut > 0 || UnderRoot(source.rootBone))
@@ -118,6 +173,47 @@ namespace Rycia.HeadChop
                 }
                 if (UnderRoot(renderer.transform)) Parts.Add(new Part(renderer, null));
             }
+        }
+
+        void SyncAppearance(Part part, SkinnedMeshRenderer skin)
+        {
+            var proxy = part.Proxy;
+            skin.GetSharedMaterials(materials);
+            bool changed = materials.Count != part.Materials.Count;
+            for (int i = 0; !changed && i < materials.Count; i++)
+                changed = materials[i] != part.Materials[i];
+            if (changed)
+            {
+                part.Materials.Clear();
+                part.Materials.AddRange(materials);
+                proxy.sharedMaterials = materials.ToArray();
+            }
+
+            bool hasBlock = skin.HasPropertyBlock();
+            if (hasBlock || part.HadBlock)
+            {
+                skin.GetPropertyBlock(block);
+                proxy.SetPropertyBlock(block.isEmpty ? null : block);
+                for (int i = 0; i < materials.Count; i++)
+                {
+                    skin.GetPropertyBlock(block, i);
+                    proxy.SetPropertyBlock(block.isEmpty ? null : block, i);
+                }
+            }
+            part.HadBlock = hasBlock;
+
+            if (proxy.rootBone != skin.rootBone) proxy.rootBone = skin.rootBone;
+            if (proxy.localBounds != skin.localBounds) proxy.localBounds = skin.localBounds;
+            if (proxy.quality != skin.quality) proxy.quality = skin.quality;
+            if (proxy.receiveShadows != skin.receiveShadows) proxy.receiveShadows = skin.receiveShadows;
+            if (proxy.lightProbeUsage != skin.lightProbeUsage) proxy.lightProbeUsage = skin.lightProbeUsage;
+            if (proxy.reflectionProbeUsage != skin.reflectionProbeUsage) proxy.reflectionProbeUsage = skin.reflectionProbeUsage;
+            if (proxy.probeAnchor != skin.probeAnchor) proxy.probeAnchor = skin.probeAnchor;
+            if (proxy.renderingLayerMask != skin.renderingLayerMask) proxy.renderingLayerMask = skin.renderingLayerMask;
+            if (proxy.sortingLayerID != skin.sortingLayerID) proxy.sortingLayerID = skin.sortingLayerID;
+            if (proxy.sortingOrder != skin.sortingOrder) proxy.sortingOrder = skin.sortingOrder;
+            if (proxy.allowOcclusionWhenDynamic != skin.allowOcclusionWhenDynamic)
+                proxy.allowOcclusionWhenDynamic = skin.allowOcclusionWhenDynamic;
         }
 
         public void Capture()
@@ -133,28 +229,38 @@ namespace Rycia.HeadChop
             if (sync) collapsed.position = Root.position;
             foreach (var part in Parts)
             {
+                if (!first && !part.Applied) continue;
                 var source = part.Source;
                 var proxy = part.Proxy;
-                bool use = first && source && source.enabled && !part.OriginalOff &&
-                    (source.gameObject.layer == ThirdPerson || source.gameObject.layer == Visible);
-                if (proxy)
+                bool use = first && source && source.enabled && !part.OriginalOff;
+                if (use)
+                {
+                    int layer = source.gameObject.layer;
+                    use = layer == ThirdPerson || layer == Visible;
+                }
+                if (part.Weights != null)
                 {
                     var skin = (SkinnedMeshRenderer)source;
-                    use = use && skin.sharedMesh && skin.sharedMesh == proxy.sharedMesh;
+                    use = use && proxy && skin.sharedMesh == proxy.sharedMesh;
                     if (use && sync)
                     {
-                        for (int j = 0; j < skin.sharedMesh.blendShapeCount; j++)
+                        SyncAppearance(part, skin);
+                        for (int j = 0; j < part.Weights.Length; j++)
                         {
                             float w = skin.GetBlendShapeWeight(j);
-                            if (proxy.GetBlendShapeWeight(j) != w) proxy.SetBlendShapeWeight(j, w);
+                            if (part.Weights[j] == w) continue;
+                            proxy.SetBlendShapeWeight(j, w);
+                            part.Weights[j] = w;
                         }
-                        skin.GetPropertyBlock(block);
-                        proxy.SetPropertyBlock(block);
                     }
-                    proxy.forceRenderingOff = !use;
-                    if (use) proxy.gameObject.layer = Visible;
+                    if (proxy && use && proxy.gameObject.layer != Visible) proxy.gameObject.layer = Visible;
                 }
+                if (use == part.Applied) continue;
+                // Mark before writes so a failing render callback can always unwind.
+                if (use) part.Applied = true;
+                if (proxy) proxy.forceRenderingOff = !use;
                 if (source) source.forceRenderingOff = use || part.OriginalOff;
+                part.Applied = use;
             }
             if (sync) synced = Time.frameCount;
         }
@@ -163,15 +269,50 @@ namespace Rycia.HeadChop
         {
             Apply(false);
             foreach (var part in Parts)
-                if (part.Proxy) Remove(part.Proxy.gameObject);
+                if (part.Proxy)
+                {
+                    // Destroy is deferred in play mode. Keep old proxies out of a same-frame rescan.
+                    part.Proxy.transform.SetParent(owner, false);
+                    Remove(part.Proxy.gameObject);
+                }
             if (collapsed) Remove(collapsed.gameObject);
             Parts.Clear();
+            watched.Clear();
         }
 
         static void Remove(GameObject go)
         {
             if (Application.isPlaying) Object.Destroy(go);
             else Object.DestroyImmediate(go);
+        }
+    }
+
+    public sealed class CameraPasses
+    {
+        readonly Stack<(Camera camera, bool first)> stack = new Stack<(Camera, bool)>();
+        public bool Empty => stack.Count == 0;
+
+        public bool Begin(HeadView view, Camera camera, bool requested, bool visible)
+        {
+            bool first = requested && visible && (camera.cullingMask & (1 << HeadView.Visible)) != 0;
+            if (Empty) view.Capture();
+            stack.Push((camera, first));
+            view.Apply(first);
+            return first;
+        }
+
+        public void End(HeadView view, Camera camera)
+        {
+            if (Empty || stack.Peek().camera != camera) return;
+            stack.Pop();
+            view.Apply(!Empty && stack.Peek().first);
+        }
+
+        public void Reset(HeadView view)
+        {
+            if (Empty) return;
+            stack.Clear();
+            view?.Apply(false);
         }
     }
 }

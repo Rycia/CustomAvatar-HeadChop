@@ -37,6 +37,13 @@ To uninstall, close the game and remove `Plugins/CustomAvatarHeadChop.dll`. Your
 
 HeadChop respects the first-person visibility toggle. It does not force an avatar into a view that has disabled avatar rendering.
 
+## Changes in 2026.12.28.2
+
+- Avatar changes are picked up before the next normal camera pass. A periodic check remains for manager and camera discovery. Replacing a skinned mesh also triggers a rebuild.
+- New Camera2 views can be recognized on their first render. Only the registered output camera inherits its controller’s mode.
+- The first-person skin follows material swaps, renderer and material property blocks, blendshapes, bounds, sorting and probe settings. Multiple first-person views share the same update each frame.
+- HeadChop recognizes accessories outside the head hierarchy when an active Parent or Position Constraint fully drives all three position axes from head-linked sources. Mixed body targets, partial constraints and rotation-only links do not qualify. The plugin checks these links when building the view.
+
 ## How it works
 
 - The plugin uses the Humanoid **Neck** mapping, falling back to **Head** when the neck is absent or also parents an upper arm. It includes mapped eyes and jaw bones.
@@ -48,7 +55,7 @@ A valid Unity Humanoid mapping is required. Hair controlled entirely by unrelate
 
 ## Compatibility and troubleshooting
 
-The first release targets PC Beat Saber 1.43.0 with Custom Avatars 5.4.13. BSIPA loaded the mod in-game. Camera2 0.6.119 logged first-person hiding on its FirstPerson camera and normal rendering on its Positionable camera. Unity checks covered seven prefab or bundle loads, including rigs with active constraints. Live headset and mirror appearance still need visual confirmation.
+This release targets PC Beat Saber 1.43.0 with Custom Avatars 5.4.13. BSIPA loaded the mod in-game. Camera2 0.6.119 logged first-person hiding on its FirstPerson camera and normal rendering on its Positionable camera. Seven Unity prefab and bundle tests passed. An offscreen render also confirmed that the full silhouette returned after the first-person pass. Live headset and mirror appearance still need visual confirmation.
 
 Search the instanceâ€™s `Logs/_latest.log` for `[HeadChop]`. A **Humanoid root** line confirms the detected bone. Camera entries report `first=True` when hiding is active and `first=False` when the normal avatar is used.
 
@@ -65,6 +72,12 @@ Use PowerShell 7 and a .NET SDK. Point the build script at a modded instance tha
 The script reads the local game references and writes a DLL and a BSManager-compatible ZIP to `dist/`. It does not modify the game. To run the skinning checks in an isolated Unity editor project, include `src/HeadView.cs` and put `tests/HeadChopTests.cs` under `Assets/Editor`. Call `HeadChopTests.Verify` on a disposable instance of a Humanoid avatar.
 
 GitHub tags and ZIP filenames use `YYYY.MM.DD.build`. The BSIPA manifest combines month and two-digit day into one numeric component. For example, `2026.12.28.1` maps to `2026.1228.1`, and `2027.01.05.1` maps to `2027.105.1`. Increment the build for each release that day and restart at 1 on a new day.
+
+## Test coverage
+
+The Unity checks exercise head-only and mixed skins, a weighted neck seam, unchanged body vertices on readable meshes, missing-neck fallback, constraint targets, appearance changes, mesh replacement, repeated disposal, nested cameras, interrupted renders and visibility masks.
+
+In an isolated Unity 2021.3.16f1 editor run, the Sombre bundle took about 59 microseconds per simulated first-person pass versus 55 previously. A 15-skin avatar took 47 versus 54. The warmed-up capture, sync and restore loop allocated zero managed bytes in both builds over 1,000 iterations per avatar. These measurements exclude camera discovery, the game, avatar loading and GPU work. Actual frame cost depends on the rig, shaders and camera setup.
 
 ## Credits
 
