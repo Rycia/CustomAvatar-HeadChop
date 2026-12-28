@@ -316,14 +316,19 @@ namespace Rycia.HeadChop
 
     public sealed class CameraPasses
     {
-        readonly Stack<(Camera camera, bool first)> stack = new Stack<(Camera, bool)>();
+        const float NearLimit = 0.005f;
+        readonly Stack<(Camera camera, bool first, float restoreNear)> stack =
+            new Stack<(Camera, bool, float)>();
         public bool Empty => stack.Count == 0;
 
         public bool Begin(HeadView view, Camera camera, bool requested, bool visible)
         {
             bool first = requested && visible && (camera.cullingMask & (1 << HeadView.Visible)) != 0;
             if (Empty) view.Capture();
-            stack.Push((camera, first));
+            // Only borrow the near plane for this render. Leave closer settings alone.
+            float near = first && view.Root && view.Parts.Count != 0 ? camera.nearClipPlane : 0f;
+            stack.Push((camera, first, near > NearLimit ? near : 0f));
+            if (near > NearLimit) camera.nearClipPlane = NearLimit;
             view.Apply(first);
             return first;
         }
@@ -331,14 +336,21 @@ namespace Rycia.HeadChop
         public void End(HeadView view, Camera camera)
         {
             if (Empty || stack.Peek().camera != camera) return;
-            stack.Pop();
+            Pop();
             view.Apply(!Empty && stack.Peek().first);
+        }
+
+        void Pop()
+        {
+            var pass = stack.Pop();
+            if (pass.restoreNear > 0f && pass.camera && pass.camera.nearClipPlane == NearLimit)
+                pass.camera.nearClipPlane = pass.restoreNear;
         }
 
         public void Reset(HeadView view)
         {
             if (Empty) return;
-            stack.Clear();
+            while (!Empty) Pop();
             view?.Apply(false);
         }
     }

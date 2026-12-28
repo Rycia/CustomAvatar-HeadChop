@@ -119,30 +119,43 @@ public static class HeadChopTests
         var mirror = new GameObject("mirror").AddComponent<Camera>();
         var second = new GameObject("second").AddComponent<Camera>();
         var passes = new CameraPasses();
+        first.nearClipPlane = .1f;
+        mirror.nearClipPlane = .2f;
+        second.nearClipPlane = .003f;
         for (int i = 0; i < 20; i++)
         {
             passes.Begin(view, first, true, true);
             Check(hair.forceRenderingOff, "Missing first-person cut");
             passes.Begin(view, mirror, false, true);
+            Check(first.nearClipPlane == .005f && mirror.nearClipPlane == .2f, "Mirror clip isolation");
             Check(!hair.forceRenderingOff, "Mirror lost head");
             passes.Begin(view, second, true, true);
+            Check(second.nearClipPlane == .003f, "Closer camera setting lost");
             Check(hair.forceRenderingOff, "Second camera lost cut");
             passes.End(view, second);
             Check(!hair.forceRenderingOff, "Mirror not restored");
             passes.End(view, mirror);
             Check(hair.forceRenderingOff, "Outer camera not restored");
             passes.End(view, first);
+            Check(first.nearClipPlane == .1f, "Original near plane lost");
             Check(!hair.forceRenderingOff && passes.Empty, "Pass leaked");
         }
         passes.Begin(view, first, true, false);
-        Check(!hair.forceRenderingOff, "Visibility option ignored");
+        Check(!hair.forceRenderingOff && first.nearClipPlane == .1f, "Visibility option ignored");
         passes.End(view, first);
         first.cullingMask = 0;
         passes.Begin(view, first, true, true);
-        Check(!hair.forceRenderingOff, "Camera mask ignored");
+        Check(!hair.forceRenderingOff && first.nearClipPlane == .1f, "Camera mask ignored");
         passes.End(view, first);
+        second.nearClipPlane = .08f;
         passes.Begin(view, second, true, true);
+        passes.Begin(view, mirror, false, true);
         passes.Reset(view);
+        Check(second.nearClipPlane == .08f && mirror.nearClipPlane == .2f, "Interrupted clip leak");
+        passes.Begin(view, second, true, true);
+        second.nearClipPlane = .04f;
+        passes.End(view, second);
+        Check(second.nearClipPlane == .04f, "Overwrote another camera adjustment");
         Check(!hair.forceRenderingOff && passes.Empty, "Interrupted render leaked");
         hair.forceRenderingOff = true;
         passes.Begin(view, second, true, true);

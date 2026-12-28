@@ -37,6 +37,10 @@ To uninstall, close the game and remove `Plugins/CustomAvatarHeadChop.dll`. Your
 
 HeadChop respects the first-person visibility toggle. It does not force an avatar into a view that has disabled avatar rendering.
 
+## Changes in 2026.12.28.4
+
+HeadChop brings the near clipping plane to 5 mm during headset and Camera2 FirstPerson renders so nearby body surfaces stay visible when you look down. Cameras already set closer keep their setting. HeadChop restores the previous distance after rendering and leaves mirrors and external views alone.
+
 ## Changes in 2026.12.28.3
 
 HeadChop now reuses Unity’s world-space bounds for skins with Update When Offscreen enabled. The first-person renderer refreshes those bounds before each first-person camera. Skins with manual bounds keep their local bounds, including when switching modes at runtime. No settings or avatar changes are required.
@@ -59,7 +63,7 @@ A valid Unity Humanoid mapping is required. Hair controlled entirely by unrelate
 
 ## Compatibility and troubleshooting
 
-This release targets PC Beat Saber 1.43.0 with Custom Avatars 5.4.13. In desktop tests of 2026.12.28.2, BSIPA loaded the mod in-game. Camera2 0.6.119 logged first-person hiding on its FirstPerson camera and normal rendering on its Positionable camera. Seven Unity prefab and bundle tests passed. For 2026.12.28.3, silhouette pixel counts matched the previous release across 18 moving and rotated views. Live headset and mirror appearance still need visual confirmation.
+This release targets PC Beat Saber 1.43.0 with Custom Avatars 5.4.13. In desktop tests of 2026.12.28.2, BSIPA loaded the mod in-game. Camera2 0.6.119 logged first-person hiding on its FirstPerson camera and normal rendering on its Positionable camera. Seven Unity prefab and bundle tests passed. For 2026.12.28.3, silhouette pixel counts matched the previous release across 18 moving and rotated views. In 2026.12.28.4, a Unity camera test rendered a surface 6 mm away during the first-person pass and restored the original 10 cm setting afterward. The new clipping distance still needs in-headset verification.
 
 Search the instanceâ€™s `Logs/_latest.log` for `[HeadChop]`. A **Humanoid root** line confirms the detected bone. Camera entries report `first=True` when hiding is active and `first=False` when the normal avatar is used.
 
