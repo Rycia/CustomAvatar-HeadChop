@@ -1,4 +1,4 @@
-param([Parameter(Mandatory)][string]$GamePath)
+param([Parameter(Mandatory)][string]$GamePath, [switch]$BeatMods)
 $ErrorActionPreference = 'Stop'
 $manifest = Get-Content "$PSScriptRoot/manifest.json" -Raw | ConvertFrom-Json
 # BSIPA uses numeric components, so January 5 is 105, not 0105.
@@ -16,9 +16,27 @@ $sdk = dotnet --list-sdks | Select-Object -Last 1
 if ($sdk -notmatch '^([^ ]+) \[(.+)\]') { throw 'Install the .NET SDK first.' }
 $csc = Join-Path $Matches[2] "$($Matches[1])/Roslyn/bincore/csc.dll"
 $dist = "$PSScriptRoot/dist"
+if ($BeatMods) {
+    $dist = "$dist/BeatMods"
+    $releaseVersion = $manifest.version
+}
 New-Item -ItemType Directory "$dist/Plugins" -Force | Out-Null
 $dll = "$dist/Plugins/$id.dll"
-& dotnet $csc /nologo /target:library /nostdlib /optimize /deterministic "/out:$dll" "/resource:$PSScriptRoot/manifest.json,Rycia.HeadChop.manifest.json" @refs "$PSScriptRoot/src/HeadView.cs" "$PSScriptRoot/src/Plugin.cs"
+$attributes = @()
+if ($BeatMods) {
+    # Keep the original GitHub artifact intact. Match BeatMods and BSIPA versions.
+    $attributes = @("$dist/AssemblyInfo.cs")
+    @"
+using System.Reflection;
+[assembly: AssemblyTitle("$($manifest.name)")]
+[assembly: AssemblyProduct("$($manifest.name)")]
+[assembly: AssemblyCompany("$($manifest.author)")]
+[assembly: AssemblyVersion("$($manifest.version).0")]
+[assembly: AssemblyFileVersion("$($manifest.version).0")]
+[assembly: AssemblyInformationalVersion("$($manifest.version)")]
+"@ | Set-Content -LiteralPath $attributes[0] -Encoding utf8
+}
+& dotnet $csc /nologo /target:library /nostdlib /optimize /deterministic "/out:$dll" "/resource:$PSScriptRoot/manifest.json,Rycia.HeadChop.manifest.json" @refs @attributes "$PSScriptRoot/src/HeadView.cs" "$PSScriptRoot/src/Plugin.cs"
 if ($LASTEXITCODE) { throw 'Compilation failed' }
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $zip = "$dist/$id-$releaseVersion-bs$($manifest.gameVersion).zip"

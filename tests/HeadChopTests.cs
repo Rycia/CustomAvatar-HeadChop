@@ -46,7 +46,8 @@ public static class HeadChopTests
                 if (!proxy || !part.Source.enabled) continue;
                 var source = (SkinnedMeshRenderer)part.Source;
                 Check(source.forceRenderingOff && !proxy.forceRenderingOff, "First-person routing");
-                Check(proxy.sharedMesh == source.sharedMesh, "Mesh was copied");
+                Check(proxy.sharedMesh.vertexCount == source.sharedMesh.vertexCount &&
+                    proxy.sharedMesh.blendShapeCount == source.sharedMesh.blendShapeCount, "Mesh layout changed");
                 var bones = source.bones;
                 var replacement = proxy.bones;
                 for (int i = 0; i < bones.Length; i++)
@@ -167,7 +168,7 @@ public static class HeadChopTests
         Object.DestroyImmediate(first);
     }
 
-    // A known three-vertex seam also exercises bundles whose mesh data is not readable.
+    // A known four-vertex seam also exercises bundles whose mesh data is not readable.
     static void VerifySkin(GameObject avatar, Animator animator, GameObject host)
     {
         var skin = new GameObject("Seam").AddComponent<SkinnedMeshRenderer>();
@@ -177,15 +178,18 @@ public static class HeadChopTests
         var chest = animator.GetBoneTransform(HumanBodyBones.Hips);
         var mesh = new Mesh();
         var point = head.position + Vector3.up * .2f;
-        mesh.vertices = new[] { point, chest.position, point + Vector3.right * .02f };
-        mesh.triangles = new[] { 0, 1, 2 };
+        var seam = point + Vector3.right * .02f;
+        var shoulder = chest.position + Vector3.left * .15f;
+        mesh.vertices = new[] { point, chest.position, seam, shoulder };
+        mesh.triangles = new[] { 0, 1, 2, 1, 3, 2 };
         mesh.bindposes = new[] { head.worldToLocalMatrix, chest.worldToLocalMatrix };
         mesh.boneWeights = new[] {
             new BoneWeight { boneIndex0 = 0, weight0 = 1 },
             new BoneWeight { boneIndex0 = 1, weight0 = 1 },
-            new BoneWeight { boneIndex0 = 0, weight0 = .5f, boneIndex1 = 1, weight1 = .5f }
+            new BoneWeight { boneIndex0 = 0, weight0 = .5f, boneIndex1 = 1, weight1 = .5f },
+            new BoneWeight { boneIndex0 = 1, weight0 = .9f, boneIndex1 = 0, weight1 = .1f }
         };
-        mesh.AddBlendShapeFrame("Test", 100, new Vector3[3], null, null);
+        mesh.AddBlendShapeFrame("Test", 100, new Vector3[4], null, null);
         skin.sharedMesh = mesh;
         skin.bones = new[] { head, chest };
         skin.rootBone = chest;
@@ -193,12 +197,16 @@ public static class HeadChopTests
         var baked = new Mesh();
         for (int i = 0; i < 3; i++)
         {
+            if (i == 2) mesh.UploadMeshData(true);
+            Mesh temporary;
             skin.sharedMaterial = null;
             skin.updateWhenOffscreen = i != 0;
             using (var view = new HeadView(animator, host.transform))
             {
                 view.Collect(avatar.transform);
                 var proxy = view.Parts.Single(p => p.Source == skin).Proxy;
+                temporary = proxy.sharedMesh;
+                Check(temporary != mesh && skin.sharedMesh == mesh, "Expected private first-person mesh");
                 Check(!view.NeedsRebuild(), "Spurious rebuild");
                 skin.sharedMaterial = material;
                 skin.SetBlendShapeWeight(0, 25 + i);
@@ -235,11 +243,14 @@ public static class HeadChopTests
                 var v = baked.vertices;
                 Check(Vector3.Distance(v[0], view.Root.position) < .0001f, "Head did not collapse");
                 Check(Vector3.Distance(v[1], chest.position) < .0001f, "Body moved");
-                Check(Vector3.Distance(v[2], (view.Root.position + mesh.vertices[2]) * .5f) < .0001f,
+                Check(Vector3.Distance(v[2], (view.Root.position + seam) * .5f) < .0001f,
                     "Incorrect neck interpolation");
+                Check(Vector3.Distance(v[3], shoulder) < .0001f, "Body-dominant vertex pulled into neck");
+                Check(mesh.GetAllBoneWeights()[5].boneIndex == 0, "Original weights modified");
                 skin.sharedMesh = null;
                 Check(view.NeedsRebuild(), "Mesh replacement missed");
             }
+            Check(!temporary, "Temporary mesh leaked");
             Check(!skin.forceRenderingOff && skin.transform.childCount == 0 && host.transform.childCount == 0,
                 "Swap leaked renderer or palette");
             skin.sharedMesh = mesh;

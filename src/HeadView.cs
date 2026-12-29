@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using UnityEngine;
+using Unity.Collections;
 using UnityEngine.Rendering;
 using UnityEngine.Animations;
 using Object = UnityEngine.Object;
@@ -8,7 +9,7 @@ using Object = UnityEngine.Object;
 namespace Rycia.HeadChop
 {
     // Never scale or reparent an animated transform. A second skin references
-    // the same mesh and live body bones, substituting a collapsed head palette.
+    // the original live body bones, substituting a collapsed head palette.
     public sealed class HeadView : IDisposable
     {
         public const int Visible = 10, ThirdPerson = 3;
@@ -32,12 +33,18 @@ namespace Rycia.HeadChop
             internal bool HadBlock;
             internal bool Applied;
             internal bool WorldBounds;
+            internal readonly Mesh OriginalMesh;
+            internal Mesh OwnedMesh;
 
             public Part(Renderer source, SkinnedMeshRenderer proxy)
             {
                 Source = source;
                 Proxy = proxy;
-                if (proxy) Weights = new float[((SkinnedMeshRenderer)source).sharedMesh.blendShapeCount];
+                if (proxy)
+                {
+                    OriginalMesh = ((SkinnedMeshRenderer)source).sharedMesh;
+                    Weights = new float[OriginalMesh.blendShapeCount];
+                }
                 OriginalOff = source.forceRenderingOff;
             }
         }
@@ -127,6 +134,79 @@ namespace Rycia.HeadChop
             return false;
         }
 
+        // Retain small head/neck influences on body vertices. Give those weights
+        // a duplicate live palette slot so that their bind poses, deformation
+        // and other weights stay intact while head vertices still collapse.
+        static Mesh ProtectBody(Part part, Transform[] original, ref Transform[] palette)
+        {
+            const float bodyLimit = .25f;
+            var mesh = part.OriginalMesh;
+            var counts = mesh.GetBonesPerVertex();
+            var weights = mesh.GetAllBoneWeights();
+            if (counts.Length != mesh.vertexCount || weights.Length == 0) return mesh;
+
+            int[] slots = null;
+            int next = palette.Length;
+            NativeArray<BoneWeight1> adjusted = default;
+            try
+            {
+                int start = 0;
+                for (int v = 0; v < counts.Length; v++)
+                {
+                    int end = start + counts[v];
+                    float hiddenWeight = 0;
+                    for (int j = start; j < end; j++)
+                    {
+                        var w = weights[j];
+                        if ((uint)w.boneIndex >= original.Length) return mesh;
+                        if (!ReferenceEquals(original[w.boneIndex], palette[w.boneIndex]))
+                            hiddenWeight += w.weight;
+                    }
+                    if (hiddenWeight > 0 && hiddenWeight <= bodyLimit)
+                    {
+                        if (slots == null)
+                        {
+                            slots = new int[original.Length];
+                            adjusted = new NativeArray<BoneWeight1>(weights, Allocator.Temp);
+                        }
+                        for (int j = start; j < end; j++)
+                        {
+                            var w = weights[j];
+                            int index = w.boneIndex;
+                            if (ReferenceEquals(original[index], palette[index])) continue;
+                            if (slots[index] == 0) slots[index] = next++;
+                            w.boneIndex = slots[index];
+                            adjusted[j] = w;
+                        }
+                    }
+                    start = end;
+                }
+                if (slots == null) return mesh;
+                var poses = mesh.bindposes;
+                if (poses.Length != original.Length) return mesh;
+                var expanded = new Transform[next];
+                Array.Copy(palette, expanded, palette.Length);
+                Array.Resize(ref poses, next);
+                for (int i = 0; i < slots.Length; i++)
+                {
+                    if (slots[i] == 0) continue;
+                    poses[slots[i]] = poses[i];
+                    expanded[slots[i]] = original[i];
+                }
+                // Do not hold Unity-owned weight buffers across a mesh write.
+                using var copiedCounts = new NativeArray<byte>(counts, Allocator.Temp);
+                var copy = part.OwnedMesh = Object.Instantiate(mesh);
+                copy.bindposes = poses;
+                copy.SetBoneWeights(copiedCounts, adjusted);
+                palette = expanded;
+                return copy;
+            }
+            finally
+            {
+                if (adjusted.IsCreated) adjusted.Dispose();
+            }
+        }
+
         Transform collapsed;
         public void Collect(Transform avatar)
         {
@@ -143,6 +223,7 @@ namespace Rycia.HeadChop
                 if (source && source.sharedMesh)
                 {
                     var bones = source.bones;
+                    var original = (Transform[])bones.Clone();
                     int cut = 0, live = 0;
                     for (int i = 0; i < bones.Length; i++)
                     {
@@ -158,12 +239,18 @@ namespace Rycia.HeadChop
                         go.transform.SetParent(source.transform, false);
                         var proxy = go.AddComponent<SkinnedMeshRenderer>();
                         proxy.forceRenderingOff = true;
-                        Parts.Add(new Part(source, proxy));
-                        proxy.sharedMesh = source.sharedMesh;
+                        var part = new Part(source, proxy);
+                        Parts.Add(part);
+                        try { proxy.sharedMesh = ProtectBody(part, original, ref bones); }
+                        catch (Exception e)
+                        {
+                            Debug.LogWarning("[HeadChop] Unable to remap " + source.name + ": " + e);
+                            proxy.sharedMesh = part.OriginalMesh;
+                        }
                         proxy.rootBone = source.rootBone;
                         proxy.bones = bones;
                         proxy.shadowCastingMode = ShadowCastingMode.Off;
-                        SyncAppearance(Parts[Parts.Count - 1], source);
+                        SyncAppearance(part, source);
                         continue;
                     }
                     if (cut > 0 || UnderRoot(source.rootBone))
@@ -266,7 +353,7 @@ namespace Rycia.HeadChop
                 if (part.Weights != null)
                 {
                     var skin = (SkinnedMeshRenderer)source;
-                    use = use && proxy && skin.sharedMesh == proxy.sharedMesh;
+                    use = use && proxy && skin.sharedMesh == part.OriginalMesh && proxy.sharedMesh;
                     if (use && sync)
                     {
                         SyncAppearance(part, skin);
@@ -302,12 +389,14 @@ namespace Rycia.HeadChop
                     part.Proxy.transform.SetParent(owner, false);
                     Remove(part.Proxy.gameObject);
                 }
+            foreach (var part in Parts)
+                if (part.OwnedMesh) Remove(part.OwnedMesh);
             if (collapsed) Remove(collapsed.gameObject);
             Parts.Clear();
             watched.Clear();
         }
 
-        static void Remove(GameObject go)
+        static void Remove(Object go)
         {
             if (Application.isPlaying) Object.Destroy(go);
             else Object.DestroyImmediate(go);
