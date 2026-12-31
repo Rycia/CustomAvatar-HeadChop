@@ -307,6 +307,11 @@ namespace Rycia.HeadChop
         static void SyncBounds(Part part, SkinnedMeshRenderer skin)
         {
             var proxy = part.Proxy;
+#if LEGACY_129
+            // Unity 2019 only exposes local bounds on skinned renderers.
+            var local = skin.localBounds;
+            if (proxy.localBounds != local) proxy.localBounds = local;
+#else
             // Reading localBounds can force expensive recomputation on every
             // access for updateWhenOffscreen meshes. Reuse Unity's world culling
             // box for these skins and refresh it before each first-person camera.
@@ -326,6 +331,7 @@ namespace Rycia.HeadChop
                 var local = skin.localBounds;
                 if (proxy.localBounds != local) proxy.localBounds = local;
             }
+#endif
         }
 
         public void Capture()

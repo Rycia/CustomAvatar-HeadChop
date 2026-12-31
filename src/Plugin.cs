@@ -66,28 +66,88 @@ namespace Rycia.HeadChop
 
         void Changed(CustomAvatar.Avatar.SpawnedAvatar _) => dirty = true;
 
+        // 5.4.1 through 5.4.10 register Camera directly. Newer releases
+        // expose a tracker through PlayerAvatarManager instead.
+        Type cameraMarker;
+        static object ActiveManager(object owner) =>
+            owner?.GetType().GetField("_activeCameraManager", Flags)?.GetValue(owner);
+
+        void BindCamera()
+        {
+            var active = ActiveManager(manager);
+            if (active == null)
+            {
+                if (cameraMarker == null)
+                {
+                    var assembly = typeof(PlayerAvatarManager).Assembly;
+                    cameraMarker = assembly.GetType("CustomAvatar.Rendering.MainCamera")
+                        ?? assembly.GetType("CustomAvatar.Rendering.CustomAvatarsMainCameraController");
+                }
+                if (cameraMarker != null)
+                    foreach (var marker in FindObjectsOfType(cameraMarker))
+                    {
+                        active = ActiveManager(marker);
+                        if (active != null) break;
+                    }
+            }
+            readMain = Getter<object>(active, "current");
+        }
+
+        bool MatchesMain(Camera cam)
+        {
+            if (!main || main.gameObject != cam.gameObject) return false;
+            if (main is Camera registered)
+                return registered == cam && cameraMarker != null && cam.GetComponent(cameraMarker);
+            return main.GetType().FullName == "CustomAvatar.Rendering.Cameras.MainCameraTracker";
+        }
+
+#if LEGACY_129
+        // 5.3.2 has a plain managed player service. Only accept the player
+        // instance it owns, never preview or remote avatars.
+        static PlayerAvatarManager FindPlayer()
+        {
+            foreach (var player in FindObjectsOfType<CustomAvatar.Avatar.SpawnedAvatar>())
+            {
+                var input = player.input;
+                if (input?.GetType().FullName != "CustomAvatar.Player.VRPlayerInputInternal") continue;
+                var owner = input.GetType().GetField("_avatarManager", Flags)?.GetValue(input) as PlayerAvatarManager;
+                if (owner != null && owner.currentlySpawnedAvatar == player) return owner;
+            }
+            return null;
+        }
+#endif
+
         void Refresh()
         {
+#if LEGACY_129
+            var found = FindPlayer();
+            if (found != manager)
+            {
+                if (manager != null) manager.avatarChanged -= Changed;
+                manager = found;
+                if (manager == null) { ResetView(); return; }
+#else
             if (!manager)
             {
-                manager = FindFirstObjectByType<PlayerAvatarManager>();
+                manager = FindObjectOfType<PlayerAvatarManager>();
                 if (!manager) { ResetView(); return; }
+#endif
                 manager.avatarChanged += Changed;
                 var t = typeof(PlayerAvatarManager);
-                var active = t.GetField("_activeCameraManager", Flags)?.GetValue(manager);
-                readMain = Getter<object>(active, "current");
+                BindCamera();
                 var settings = t.GetField("_settings", Flags)?.GetValue(manager);
                 const string optionName = "isAvatarVisibleInFirstPerson";
                 var option = settings?.GetType().GetProperty(optionName, Flags)?.GetValue(settings);
                 readVisible = option is bool ? Getter<bool>(settings, optionName)
                     : Getter<bool>(option, "value") ?? Getter<bool>(option, "Value");
-                if (readVisible == null || readMain == null)
-                    Debug.LogWarning(Tag + "Cannot resolve first-person settings or main camera on this version.");
+                if (readVisible == null)
+                    Debug.LogWarning(Tag + "Cannot resolve first-person settings on this version.");
                 dirty = true;
             }
+            if (manager != null && (readMain == null || !main)) BindCamera();
             cameras.Clear();
             if (firstPerson != null && output != null)
-                foreach (var obj in FindObjectsByType(camType, FindObjectsSortMode.None))
+                foreach (var obj in FindObjectsOfType(camType))
                     if (output.GetValue(obj) is Camera cam && cam) cameras[cam] = (Component)obj;
         }
 
@@ -102,7 +162,7 @@ namespace Rycia.HeadChop
 
         void CheckAvatar()
         {
-            if (!manager) return;
+            if (manager == null) return;
             var spawned = manager.currentlySpawnedAvatar;
             Transform root = spawned ? spawned.transform : null;
             if (!dirty && avatar == root && (view == null || (avatar && !view.NeedsRebuild()))) return;
@@ -129,7 +189,7 @@ namespace Rycia.HeadChop
             {
                 passes.Reset(view);
                 if (Time.unscaledTime >= next) { next = Time.unscaledTime + .5f; Refresh(); }
-                if (!manager) { if (view != null) ResetView(); return; }
+                if (manager == null) { if (view != null) ResetView(); return; }
                 CheckAvatar();
                 main = readMain?.Invoke() as Component;
                 visible = readVisible?.Invoke() == true;
@@ -167,8 +227,7 @@ namespace Rycia.HeadChop
                         kind = data == null ? null : mode.GetValue(data);
                         first = firstPerson.Equals(kind);
                     }
-                    else if (main && main.gameObject == cam.gameObject &&
-                        main.GetType().FullName == "CustomAvatar.Rendering.Cameras.MainCameraTracker" &&
+                    else if (MatchesMain(cam) &&
                         cam.stereoEnabled && (cam.cullingMask & (1 << HeadView.ThirdPerson)) == 0)
                     {
                         first = true;
@@ -195,7 +254,7 @@ namespace Rycia.HeadChop
         {
             Camera.onPreCull -= Before;
             Camera.onPostRender -= After;
-            if (manager) manager.avatarChanged -= Changed;
+            if (manager != null) manager.avatarChanged -= Changed;
             ResetView();
         }
     }

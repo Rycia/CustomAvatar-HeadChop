@@ -1,8 +1,8 @@
 # CustomAvatar HeadChop
 
 [![Download](https://img.shields.io/github/v/release/Rycia/CustomAvatar-HeadChop?label=Download&color=167c68)](https://github.com/Rycia/CustomAvatar-HeadChop/releases/latest)
-![Beat Saber](https://img.shields.io/badge/Beat_Saber-PC_1.43.0-2266bb)
-![Custom Avatars](https://img.shields.io/badge/Custom_Avatars-5.4.13-7046ab)
+![Beat Saber](https://img.shields.io/badge/Beat_Saber-PC_1.37.1--1.43.0-2266bb)
+![Custom Avatars](https://img.shields.io/badge/Custom_Avatars-5.4.x-7046ab)
 [![License](https://img.shields.io/badge/license-MIT-444)](LICENSE)
 
 **Look down and see your body without looking through your avatar’s face.** HeadChop automatically hides the neck, head, eyes and head-mounted accessories in first person. Mirrors and external cameras keep the full avatar.
@@ -17,8 +17,8 @@ HeadChop locates the local avatar’s Humanoid rig at runtime and builds a first
 
 ## Installation
 
-1. Choose your **Beat Saber 1.43.0** PC instance. Install BSIPA and [Custom Avatars 5.4.13](https://github.com/nicoco007/BeatSaberCustomAvatars/releases) with its normal dependencies. Close the game before installing HeadChop.
-2. Download the ZIP beginning with `CustomAvatarHeadChop-` from [Releases](https://github.com/Rycia/CustomAvatar-HeadChop/releases/latest). The source archives do not contain the compiled plugin.
+1. Install BSIPA and the [Custom Avatars release](https://github.com/nicoco007/BeatSaberCustomAvatars/releases) for your PC game version, including its dependencies. Close Beat Saber.
+2. Download **one** ZIP from [Releases](https://github.com/Rycia/CustomAvatar-HeadChop/releases/latest). Choose the filename ending in `bs1.37.1-1.43.0.zip` for the shared build or `bs1.29.1.zip` for the separate Unity 2019 build. Both install the same plugin filename.
 3. In BSManager, drag the ZIP onto the **Mods** tab for that instance. For manual installation, extract it into the folder containing `Beat Saber.exe`. Check for `Plugins/CustomAvatarHeadChop.dll`.
 4. Enable first-person body visibility in Custom Avatars and select a Humanoid avatar. If you use Camera2, keep avatar visibility enabled on the cameras where you want the avatar to appear.
 
@@ -36,6 +36,10 @@ To uninstall, close the game and remove `Plugins/CustomAvatarHeadChop.dll`. Your
 | Mirrors, spectator cameras and unknown views | Keep the original avatar |
 
 HeadChop respects the first-person visibility toggle. It does not force an avatar into a view that has disabled avatar rendering.
+
+## Changes in 2026.12.30.1
+
+One DLL supports the tested PC versions from 1.37.1 through 1.43.0. It recognizes both the earlier Custom Avatars main camera and the newer camera tracker. The 1.29.1 package uses the older player service and Unity 2019 renderer APIs. Neither package requires a configuration file.
 
 ## Changes in 2026.12.28.5
 
@@ -67,7 +71,18 @@ A valid Unity Humanoid mapping is required. Hair controlled entirely by unrelate
 
 ## Compatibility and troubleshooting
 
-This release targets PC Beat Saber 1.43.0 with Custom Avatars 5.4.13. In desktop tests of 2026.12.28.2, BSIPA loaded the mod in-game. Camera2 0.6.119 logged first-person hiding on its FirstPerson camera and normal rendering on its Positionable camera. Seven Unity prefab and bundle tests passed. For 2026.12.28.3, silhouette pixel counts matched the previous release across 18 moving and rotated views. In 2026.12.28.4, a Unity camera test rendered a surface 6 mm away during the first-person pass and restored the original 10 cm setting afterward. The new clipping distance still needs in-headset verification.
+| Beat Saber | Custom Avatars | BSIPA | Package |
+| --- | --- | --- | --- |
+| 1.37.1 | 5.4.1 | 4.3.6 | Shared |
+| 1.39.1 | 5.4.6 | 4.3.6 | Shared |
+| 1.40.8 | 5.4.10 | 4.3.6 | Shared |
+| 1.41.1 | 5.4.13 | 4.3.8 | Shared |
+| 1.43.0 | 5.4.13 | 4.3.8 | Shared |
+| 1.29.1 | 5.3.2 | 4.3.6+1.29.1 | Legacy |
+
+These are the Steam PC combinations tested. Intermediate game patches have not been individually verified. The shared DLL targets the oldest tested API and declares 1.37.1 in its manifest. Use Custom Avatars 5.4.1 or newer in the 5.4 series with matching dependencies for your game.
+
+Desktop checks cover BSIPA loading, local Humanoid avatar detection and active camera identification. A temporary test plugin also exercised first-person hiding, the 5 mm near plane and nested camera restoration. On 1.29.1, the Unity 2019 full-body template passed. An avatar without a detected Humanoid head was left unchanged. Camera2 FirstPerson routing was observed on 1.29.1 and 1.40.8. Headset visuals and tracking still need VR testing.
 
 Search the instance’s `Logs/_latest.log` for `[HeadChop]`. A **Humanoid root** line confirms the detected bone. Camera entries report `first=True` when hiding is active and `first=False` when the normal avatar is used.
 
@@ -75,13 +90,14 @@ If something looks wrong, [open an issue](https://github.com/Rycia/CustomAvatar-
 
 ## Development
 
-Use PowerShell 7 and a .NET SDK. Point the build script at a modded instance that has Custom Avatars installed.
+Use PowerShell 7 and a .NET SDK. Point the build script at the matching BSManager instance with its dependencies installed. Use the 1.37.1 references with Custom Avatars 5.4.1 for the shared package.
 
 ```powershell
-./build.ps1 -GamePath 'D:\Games\Beat Saber'
+./build.ps1 -GamePath 'D:\Games\BSInstances\1.37.1'
+./build.ps1 -GamePath 'D:\Games\BSInstances\1.29.1' -Legacy
 ```
 
-The script reads the local game references and writes a DLL and a BSManager-compatible ZIP to `dist/`. Add `-BeatMods` to produce a submission ZIP with matching assembly metadata under `dist/BeatMods/`. Neither build modifies the game. To run the skinning checks in an isolated Unity editor project, include `src/HeadView.cs` and put `tests/HeadChopTests.cs` under `Assets/Editor`. Call `HeadChopTests.Verify` on a disposable instance of a Humanoid avatar.
+The script reads the local game references and writes a DLL and a BSManager-compatible ZIP to `dist/` or `dist/legacy/`. Add `-BeatMods` to produce a submission ZIP with a BSIPA-style version in the filename under `dist/BeatMods/`. Neither build modifies the game. To run the skinning checks in an isolated Unity editor project, include `src/HeadView.cs` and put `tests/HeadChopTests.cs` under `Assets/Editor`. Call `HeadChopTests.Verify` on a disposable instance of a Humanoid avatar.
 
 GitHub tags and ZIP filenames use `YYYY.MM.DD.build`. The BSIPA manifest combines month and two-digit day into one numeric component. For example, `2026.12.28.1` maps to `2026.1228.1`, and `2027.01.05.1` maps to `2027.105.1`. Increment the build for each release that day and restart at 1 on a new day.
 
